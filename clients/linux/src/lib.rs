@@ -12,6 +12,10 @@
 //!   screen, window source for Private mode) with frames from PipeWire
 //!   (`pipewire` feature); drive-mode input through the RemoteDesktop portal;
 //!   the GlobalShortcuts portal binds a stop shortcut that stops everything.
+//!   Where the compositor offers `ext-image-copy-capture-v1` ([`ext_wl`],
+//!   rules in [`ext_capture`]), dry-run, guide and background capture through
+//!   it instead, with no dialog: an output, or in Private mode the bound
+//!   window's own buffer. `FREEFALL_WAYLAND_CAPTURE=portal` keeps the portal.
 //! - Accessibility on both ([`atspi`], [`ax`], [`atspi_dbus`]): AT-SPI over
 //!   D-Bus, only the target's own connections (pid plus start time), checked
 //!   again for every bus name met while walking. Background mode acts through
@@ -30,6 +34,7 @@
 pub mod atspi;
 pub mod ax;
 pub mod display;
+pub mod ext_capture;
 pub mod input;
 pub mod keysyms;
 pub mod monitor;
@@ -41,6 +46,8 @@ pub mod windows;
 
 #[cfg(target_os = "linux")]
 pub mod atspi_dbus;
+#[cfg(target_os = "linux")]
+pub mod ext_wl;
 #[cfg(target_os = "linux")]
 pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
@@ -215,10 +222,42 @@ mod linux {
                 })
             }
             DisplayServer::Wayland => {
-                let target = match (private, atspi.as_mut()) {
-                    (Some(name), Some(a)) => Some(target::resolve(name, &target::merge(atspi_candidates(a, &probe)))?),
-                    _ => None,
+                let candidates = match atspi.as_mut() {
+                    Some(a) => target::merge(atspi_candidates(a, &probe)),
+                    None => Vec::new(),
                 };
+                let target = match private {
+                    Some(name) => Some(target::resolve(name, &candidates)?),
+                    None => None,
+                };
+                // Drive mode needs the RemoteDesktop portal, which shares the
+                // screencast session: it stays on the portal for both.
+                let wanted = ext_capture::wanted(&|k| std::env::var(k).ok());
+                if mode != Mode::Drive && wanted && ext_wl::available(target.is_some()) {
+                    let wl = ext_wl::Wayland::connect(target.is_some())?;
+                    let capture = match (target, atspi.as_mut()) {
+                        (Some(t), Some(a)) => {
+                            let titles = atspi::window_titles(a, t, &probe)?;
+                            let mut names: Vec<String> = private.into_iter().map(str::to_string).collect();
+                            if let Some(c) = candidates.iter().find(|c| c.binding == t) {
+                                names.extend(c.names.iter().cloned());
+                            }
+                            ext_wl::ExtCapture::private(wl, &titles, &names, t)?
+                        }
+                        _ => ext_wl::ExtCapture::full_screen(wl)?,
+                    };
+                    let monitor = portal_dbus::start_shortcut_monitor(tx).ok().map(|_| monitor);
+                    return Ok(Real {
+                        backends: Backends {
+                            capture: Box::new(capture),
+                            ax: ax_backend(atspi),
+                            input: Box::new(input::ElementsOnly),
+                            probe: Box::new(ProcProbe),
+                        },
+                        target,
+                        monitor,
+                    });
+                }
                 let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, session.stream.node)?;
                 let session = std::rc::Rc::new(session);

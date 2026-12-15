@@ -200,6 +200,31 @@ pub fn target_apps(
     Ok(out)
 }
 
+/// Titles of the target's own top-level windows: the frame, window and
+/// dialog children of its application roots, read only from connections
+/// whose pid (and start time) is the target. Wayland's window list names no
+/// process; a window is matched to the target by these titles.
+pub fn window_titles(
+    src: &mut dyn Source,
+    target: TargetBinding,
+    probe: &dyn ProcessProbe,
+) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for app in target_apps(src, target, probe)? {
+        for child in src.children(&app)? {
+            if src.pid(&child.bus) != Some(target.pid) || probe.start_time(target.pid) != Some(target.start_time) {
+                continue;
+            }
+            let Ok(info) = src.info(&child) else { continue };
+            let name = info.name.trim();
+            if role(&info.role_name).0 == "window" && !name.is_empty() && !out.iter().any(|t| t == name) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
 struct Walk<'a> {
     src: &'a mut dyn Source,
     target: TargetBinding,
@@ -676,5 +701,33 @@ pub mod tests {
             ..Default::default()
         };
         assert!(info.secure(), "the numeric role wins over a translated name");
+    }
+
+    #[test]
+    fn window_titles_come_from_the_target_only() {
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7), (20, 9)]));
+        let mut bus = FakeBus::fixture();
+        assert_eq!(
+            window_titles(&mut bus, target, &probe).unwrap(),
+            vec!["Freefall Fixture"]
+        );
+        assert!(
+            bus.info_reads.iter().all(|o| o.bus != ":1.9"),
+            "the other app is never read"
+        );
+        let other = TargetBinding { pid: 20, start_time: 9 };
+        assert!(
+            window_titles(&mut FakeBus::fixture(), other, &probe)
+                .unwrap()
+                .is_empty(),
+            "an app with no frame has no window titles"
+        );
+        let reused = TargetBinding { pid: 10, start_time: 8 };
+        assert!(
+            window_titles(&mut FakeBus::fixture(), reused, &probe)
+                .unwrap()
+                .is_empty()
+        );
     }
 }
