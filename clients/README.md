@@ -72,7 +72,10 @@ exactly one window may match; anything else is refused. After that the
 binding is the window's identifier, which the compositor never reuses; the
 window closing or changing its app id ends capture for the run. An app whose
 Wayland title differs from its AT-SPI window name (Chromium adds the profile
-name there) is refused; use the portal for it.
+name there) is refused; use the portal for it. AT-SPI coordinates cover the
+app's whole surface (GTK's shadow included) while the capture is the window
+geometry, so the Private display starts at the window's corner in AT-SPI
+coordinates (`content_origin`) and element rects land on the frame.
 The client sends `platform: "linux"` in session.create (the core derives it
 from the client name).
 
