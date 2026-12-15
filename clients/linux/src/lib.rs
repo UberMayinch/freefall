@@ -237,12 +237,12 @@ mod linux {
                     let wl = ext_wl::Wayland::connect(target.is_some())?;
                     let capture = match (target, atspi.as_mut()) {
                         (Some(t), Some(a)) => {
-                            let titles = atspi::window_titles(a, t, &probe)?;
+                            let frames = atspi::window_frames(a, t, &probe)?;
                             let mut names: Vec<String> = private.into_iter().map(str::to_string).collect();
                             if let Some(c) = candidates.iter().find(|c| c.binding == t) {
                                 names.extend(c.names.iter().cloned());
                             }
-                            ext_wl::ExtCapture::private(wl, &titles, &names, t).map_err(|err| {
+                            ext_wl::ExtCapture::private(wl, &frames, &names, t).map_err(|err| {
                                 format!(
                                     "Private mode: {err}. To pick the window in the screen-sharing \
                                      dialog instead, run with FREEFALL_WAYLAND_CAPTURE=portal"

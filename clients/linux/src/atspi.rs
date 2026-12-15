@@ -200,29 +200,52 @@ pub fn target_apps(
     Ok(out)
 }
 
-/// Titles of the target's own top-level windows: the frame, window and
-/// dialog children of its application roots, read only from connections
-/// whose pid (and start time) is the target. Wayland's window list names no
-/// process; a window is matched to the target by these titles.
-pub fn window_titles(
+/// One of the target's own top-level windows, as AT-SPI reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowFrame {
+    pub title: String,
+    /// Width and height of its Component extents, when it reports them.
+    pub size: Option<[i32; 2]>,
+}
+
+/// The target's own top-level windows: the frame, window and dialog
+/// children of its application roots, read only from connections whose pid
+/// (and start time) is the target. Wayland's window list names no process;
+/// a window is matched to the target by these titles.
+pub fn window_frames(
     src: &mut dyn Source,
     target: TargetBinding,
     probe: &dyn ProcessProbe,
-) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
+) -> Result<Vec<WindowFrame>, String> {
+    let mut out: Vec<WindowFrame> = Vec::new();
     for app in target_apps(src, target, probe)? {
         for child in src.children(&app)? {
             if src.pid(&child.bus) != Some(target.pid) || probe.start_time(target.pid) != Some(target.start_time) {
                 continue;
             }
             let Ok(info) = src.info(&child) else { continue };
-            let name = info.name.trim();
-            if role(&info.role_name).0 == "window" && !name.is_empty() && !out.iter().any(|t| t == name) {
-                out.push(name.to_string());
+            let title = info.name.trim();
+            if role(&info.role_name).0 == "window" && !title.is_empty() && !out.iter().any(|w| w.title == title) {
+                out.push(WindowFrame {
+                    title: title.to_string(),
+                    size: info.extents.filter(|e| e[2] > 0 && e[3] > 0).map(|e| [e[2], e[3]]),
+                });
             }
         }
     }
     Ok(out)
+}
+
+/// The titles of `window_frames`.
+pub fn window_titles(
+    src: &mut dyn Source,
+    target: TargetBinding,
+    probe: &dyn ProcessProbe,
+) -> Result<Vec<String>, String> {
+    Ok(window_frames(src, target, probe)?
+        .into_iter()
+        .map(|w| w.title)
+        .collect())
 }
 
 struct Walk<'a> {

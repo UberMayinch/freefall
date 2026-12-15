@@ -138,6 +138,31 @@ fn app_ids(tops: &[Toplevel]) -> String {
     if ids.is_empty() { "none".into() } else { ids.join(", ") }
 }
 
+/// Where the captured window's top-left corner is in the app's own AT-SPI
+/// coordinates, from the size AT-SPI reports for that window (`atspi`) and
+/// the size of the captured buffer. A capture holds the window's geometry:
+/// - GTK draws its shadow inside the surface, so AT-SPI's frame is larger by
+///   the shadow on each side, and (0, 0) of the capture is (s, s) there;
+/// - a server-side title bar and border are in the capture but not in AT-SPI,
+///   so (0, 0) of the capture is (-border, -title bar) there.
+///
+/// Margins are taken as even left and right (and top and bottom for a
+/// shadow). Sizes that differ by more than a decoration could (a scaled
+/// buffer) give no offset rather than a guess.
+pub fn content_origin(atspi: [i32; 2], capture: [u32; 2]) -> [f64; 2] {
+    let dw = atspi[0] as f64 - capture[0] as f64;
+    let dh = atspi[1] as f64 - capture[1] as f64;
+    if dw.abs() > MAX_DECORATION || dh.abs() > MAX_DECORATION {
+        return [0.0, 0.0];
+    }
+    let x = (dw / 2.0).round();
+    let y = if dh >= 0.0 { (dh / 2.0).round() } else { dh - x };
+    [x, y]
+}
+
+/// The most a shadow, border and title bar together add to a window, in points.
+const MAX_DECORATION: f64 = 160.0;
+
 /// Is the bound window still the one we bound? It must be open, and its
 /// `app_id` must not have changed since (a window can change it).
 pub fn still_bound(tops: &[Toplevel], bound: &Toplevel) -> Result<(), String> {
@@ -310,6 +335,18 @@ mod tests {
         assert!(still_bound(&tops, &bound).unwrap_err().contains("closed"));
         tops.remove(0);
         assert!(still_bound(&tops, &bound).unwrap_err().contains("gone"));
+    }
+
+    #[test]
+    fn the_capture_origin_in_atspi_coordinates() {
+        // GTK 3 on COSMIC: a 20 px shadow on every side.
+        assert_eq!(content_origin([851, 522], [811, 482]), [20.0, 20.0]);
+        // Same size: no decoration either way.
+        assert_eq!(content_origin([400, 300], [400, 300]), [0.0, 0.0]);
+        // A server-side title bar of 30 and a border of 1.
+        assert_eq!(content_origin([400, 300], [402, 331]), [-1.0, -30.0]);
+        // A buffer at another scale: no guess.
+        assert_eq!(content_origin([400, 300], [800, 600]), [0.0, 0.0]);
     }
 
     #[test]

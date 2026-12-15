@@ -34,6 +34,7 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
 };
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1 as xdg_mgr, zxdg_output_v1 as xdg};
 
+use crate::atspi::WindowFrame;
 use crate::ext_capture::{self, Output, Toplevel};
 use crate::pixels::{self, Canvas, PixelFormat};
 use crate::portal_dbus::RawFrame;
@@ -560,8 +561,9 @@ impl Stream {
 // ------------------------------------------------------------------ the core's Capture
 
 /// Full screen: every output, display ids in `ext_capture::order_outputs`
-/// order. Private mode: the bound window's own buffer, as display 1 with its
-/// origin at 0,0 (as a portal window stream).
+/// order. Private mode: the bound window's own buffer, as display 1 placed
+/// where the window's corner is in the app's AT-SPI coordinates
+/// (`ext_capture::content_origin`), so element rects land on the frame.
 pub struct ExtCapture {
     wl: Wayland,
     outputs: Vec<(usize, Output)>,
@@ -570,6 +572,8 @@ pub struct ExtCapture {
     stream: Option<Stream>,
     /// Set once the binding broke: no frame is sent for the rest of the run.
     broken: Option<String>,
+    /// Private mode: display 1's origin (see the struct's doc).
+    origin: [f64; 2],
 }
 
 impl ExtCapture {
@@ -591,27 +595,37 @@ impl ExtCapture {
             bound: None,
             stream: None,
             broken: None,
+            origin: [0.0, 0.0],
         })
     }
 
-    /// Bind the target's one window (`ext_capture::pick_toplevel`), and wait
-    /// for its first frame.
+    /// Bind the target's one window (`ext_capture::pick_toplevel`) among the
+    /// target's own AT-SPI windows `frames`, and wait for its first frame.
     pub fn private(
         wl: Wayland,
-        titles: &[String],
+        frames: &[WindowFrame],
         names: &[String],
         target: TargetBinding,
     ) -> Result<ExtCapture, String> {
         let tops = wl.toplevels();
-        let window = ext_capture::pick_toplevel(&tops, titles, names)?.clone();
+        let titles: Vec<String> = frames.iter().map(|f| f.title.clone()).collect();
+        let window = ext_capture::pick_toplevel(&tops, &titles, names)?.clone();
+        let atspi_size = frames
+            .iter()
+            .find(|f| f.title == window.title.trim())
+            .and_then(|f| f.size);
         let mut c = ExtCapture {
             wl,
             outputs: Vec::new(),
             bound: Some((window, target)),
             stream: None,
             broken: None,
+            origin: [0.0, 0.0],
         };
-        c.frame(1, FIRST_FRAME)?;
+        let first = c.frame(1, FIRST_FRAME)?;
+        if let Some(size) = atspi_size {
+            c.origin = ext_capture::content_origin(size, [first.width, first.height]);
+        }
         Ok(c)
     }
 
@@ -696,7 +710,7 @@ impl Capture for ExtCapture {
                     width_pt: w as f64,
                     height_pt: h as f64,
                     scale: 1.0,
-                    origin: [0.0, 0.0],
+                    origin: self.origin,
                 }],
                 _ => Vec::new(),
             };
@@ -721,7 +735,8 @@ impl Capture for ExtCapture {
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
         if self.bound.is_some() {
             let [w, h] = self.window_size()?;
-            return (display == 1 && self.broken.is_none()).then_some([0.0, 0.0, w as f64, h as f64]);
+            let [x, y] = self.origin;
+            return (display == 1 && self.broken.is_none()).then_some([x, y, w as f64, h as f64]);
         }
         let i = (display as usize).checked_sub(1)?;
         self.outputs.get(i)?.1.bounds()
@@ -734,7 +749,7 @@ impl Capture for ExtCapture {
             {
                 vec![WindowInfo {
                     owner: *target,
-                    rect: [0.0, 0.0, w as f64, h as f64],
+                    rect: [self.origin[0], self.origin[1], w as f64, h as f64],
                     on_screen: true,
                 }]
             }
