@@ -743,6 +743,20 @@ impl Capture for ExtCapture {
     }
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        let (canvas, owner) = self.grab_canvas(display, plan)?;
+        let canvas = canvas.fit_width(pixels::MAX_FRAME_WIDTH);
+        Ok(Frame {
+            jpeg: canvas.jpeg(pixels::JPEG_QUALITY)?,
+            width: canvas.width,
+            height: canvas.height,
+            owner,
+        })
+    }
+}
+
+impl ExtCapture {
+    /// The frame `grab` encodes, before downscaling (tests read its pixels).
+    pub fn grab_canvas(&mut self, display: u32, plan: &CapturePlan) -> Result<(Canvas, Option<TargetBinding>), String> {
         let private = self.bound.as_ref().map(|(_, t)| *t);
         let owner = match (plan.keep.is_some(), private) {
             (false, None) => None,
@@ -762,13 +776,7 @@ impl Capture for ExtCapture {
         let r = pixels::to_canvas(region, [0.0, 0.0, bounds[2], bounds[3]], [f.width, f.height]);
         let mut canvas = Canvas::black(r[2].max(1) as u32, r[3].max(1) as u32);
         canvas.paste(&rgb, f.width, f.height, -r[0], -r[1], [0, 0, r[2], r[3]]);
-        let canvas = canvas.fit_width(pixels::MAX_FRAME_WIDTH);
-        Ok(Frame {
-            jpeg: canvas.jpeg(pixels::JPEG_QUALITY)?,
-            width: canvas.width,
-            height: canvas.height,
-            owner,
-        })
+        Ok((canvas, owner))
     }
 }
 

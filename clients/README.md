@@ -11,6 +11,7 @@ make check-windows      # type-check the real Windows backends from any OS (need
 make test-linux         # Linux crate only
 make check-linux        # type-check the Linux backends for x86_64 Linux from any OS (rustup target)
 make e2e-linux          # Linux only: real backends against Xvfb, at-spi2-core and GTK windows
+linux/scripts/e2e-wayland-ext.sh  # from a Wayland desktop with ext-image-copy-capture: Private mode on two GTK windows
 make appimage-linux     # Linux x86_64 only: AppImage with the bundled brain (never published)
 make build-clients      # release binaries
 ```
@@ -43,11 +44,11 @@ freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--
 
 | Part | X11 | Wayland |
 |---|---|---|
-| Full screen (default) | root window, RandR monitors | ScreenCast portal, monitor source, PipeWire (`pipewire` feature) |
-| Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew all of it since its pixmap was made (first redirect, map, resize) | ScreenCast portal, window source (the compositor streams that one window) |
+| Full screen (default) | root window, RandR monitors | `ext-image-copy-capture-v1` output source where the compositor has it (no dialog); else ScreenCast portal, monitor source, PipeWire (`pipewire` feature) |
+| Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew all of it since its pixmap was made (first redirect, map, resize) | `ext-image-copy-capture-v1` foreign-toplevel source where the compositor has it: the bound window's own buffer, no dialog (see below); else ScreenCast portal, window source (the compositor streams that one window) |
 | Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read; full-screen runs never touch AT-SPI | same |
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
-| Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
+| Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal (capture stays on the portal too) |
 | Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
 
 Background mode needs a working stop monitor: without one (no XInput2, or a
@@ -56,6 +57,22 @@ Portal calls time out (10 s for a call, 120 s for a dialog answer).
 
 `--private NAME` matches /proc comm, the executable name, X11 WM_CLASS or the
 AT-SPI application name; two running instances are refused (use `pid:N`).
+
+Wayland without a dialog (`ext_capture.rs`, `ext_wl.rs`): when the compositor
+offers `ext-image-copy-capture-v1` with output and foreign-toplevel sources and
+`ext-foreign-toplevel-list-v1` (COSMIC; wlroots 0.20, so Sway 1.12; labwc
+0.20), dry-run, guide and background capture through them with no portal
+dialog, like X11: Freefall's own disclosure before the first frame is the
+consent. `FREEFALL_WAYLAND_CAPTURE=portal` keeps the portal. The window list
+names no process, so Private mode binds the one window whose title is a title
+of the target's own windows (AT-SPI, read over the target's own connections)
+and whose app id matches the app's name (whole name against the app id or one
+of its distinctive words: `brave` and `Brave-browser`). Both must hold and
+exactly one window may match; anything else is refused. After that the
+binding is the window's identifier, which the compositor never reuses; the
+window closing or changing its app id ends capture for the run. An app whose
+Wayland title differs from its AT-SPI window name (Chromium adds the profile
+name there) is refused; use the portal for it.
 The client sends `platform: "linux"` in session.create (the core derives it
 from the client name).
 
@@ -71,6 +88,12 @@ What has run where:
   at runtime have not run; the AppImage script has run there (see the PR).
 - Wayland Private mode: the portal does not say which process owns the
   window the user picked, so the binding is the user's pick in the dialog.
+- Real Linux (Pop!_OS 24.04, COSMIC Wayland session): `scripts/e2e.sh`
+  passes with #542; `scripts/e2e-wayland-ext.sh` passes (the target's window with
+  another app fullscreen over it: 0 of its pixels in Private frames, and no
+  frame after the target exits); the whole client against the fake brain,
+  full screen and Private mode, over `ext-image-copy-capture-v1`. COSMIC's
+  portal has no GlobalShortcuts, so background mode is refused there.
 
 The AppImage script remaps build paths in the binary (`--remap-path-prefix`),
 drops pip's `direct_url.json`, and fails if the home or repo path appears in
@@ -79,4 +102,6 @@ the client, the brain or its metadata.
 Dependencies are pinned exactly in `Cargo.toml` and fixed with checksums in
 `Cargo.lock`; build with `--locked`. Add one only pinned, with a reason.
 Linux: `x11rb` 0.13.2, `zbus` 5.13.2 (pure Rust), `jpeg-encoder` 0.6.1 (pure
-Rust, all OSes), `pipewire` 0.9.2 (optional, needs libpipewire-0.3 and clang).
+Rust, all OSes), `pipewire` 0.9.2 (optional, needs libpipewire-0.3 and clang),
+`wayland-client` 0.31.15 and `wayland-protocols` 0.32.13 (pure Rust, no
+libwayland), `rustix` 1.1.6 (memfd and poll; already in the tree).

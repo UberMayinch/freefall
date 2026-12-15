@@ -9,8 +9,8 @@
 //! no process, so the window is matched to the target `--private` resolved
 //! (pid plus start time): its title must be the title of one of the target's
 //! own windows as AT-SPI reports them over the target's own connections, and
-//! when several windows carry that title, its `app_id` must match the app's
-//! name. Exactly one window must remain. From then on the binding is the
+//! its `app_id` must belong to the app (`app_id_matches`). Both must hold, and
+//! exactly one window may match. From then on the binding is the
 //! window's identifier, which the compositor never reuses for another window.
 //! The name the user typed is never matched against titles.
 
@@ -53,48 +53,70 @@ pub struct Toplevel {
     pub closed: bool,
 }
 
-fn app_id_matches(app_id: &str, key: &str) -> bool {
-    let key = key.trim();
-    if key.is_empty() || app_id.is_empty() {
-        return false;
-    }
-    // "org.gnome.TextEditor" matches "org.gnome.TextEditor" and "texteditor".
-    app_id.eq_ignore_ascii_case(key)
-        || app_id
-            .rsplit('.')
-            .next()
-            .is_some_and(|last| last.eq_ignore_ascii_case(key))
+/// Words too common in app ids and process names to tell apps apart.
+const GENERIC: [&str; 16] = [
+    "org", "com", "net", "io", "dev", "app", "apps", "www", "github", "gnome", "kde", "desktop", "browser", "stable",
+    "beta", "bin",
+];
+
+fn alnum_lower(s: &str) -> String {
+    s.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 
-/// The one open window of the target. `titles` are the target's own window
-/// titles (`atspi::window_titles`); `names` are the app's names (what the
-/// user typed, its process and AT-SPI names), used only to choose between
-/// windows that carry the same title.
+/// The distinctive words of an app id: the whole id and each part between
+/// `.`, `-`, `_` or spaces, letters and digits only, lowercased, with generic
+/// words and words under 3 letters left out.
+fn words(app_id: &str) -> Vec<String> {
+    let mut out = vec![alnum_lower(app_id)];
+    out.extend(app_id.split(['.', '-', '_', ' ']).map(alnum_lower));
+    out.retain(|w| w.len() >= 3 && !GENERIC.contains(&w.as_str()));
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Does the window's app id belong to an app with one of these names? A
+/// whole name (letters and digits, lowercased) must equal the app id or one
+/// of its distinctive words: "Brave-browser" and "brave", "org.gnome.TextEditor"
+/// and "Text Editor" match; "freefall-fixture" and "freefall-other" do not,
+/// nor does any generic word ("org", "gnome", "browser").
+pub fn app_id_matches(app_id: &str, names: &[String]) -> bool {
+    let ids = words(app_id);
+    names.iter().any(|n| {
+        let n = alnum_lower(n);
+        n.len() >= 3 && !GENERIC.contains(&n.as_str()) && ids.contains(&n)
+    })
+}
+
+/// The one open window of the target. Two signals must agree, since the
+/// window list names no process: the window's title is one of the target's
+/// own window titles (`atspi::window_titles`, read over the target's own
+/// connections), and its app id belongs to the app (`app_id_matches` against
+/// what the user typed and the target's process and AT-SPI names). Anything
+/// but exactly one such window is refused. The name the user typed is never
+/// matched against titles.
 pub fn pick_toplevel<'a>(tops: &'a [Toplevel], titles: &[String], names: &[String]) -> Result<&'a Toplevel, String> {
     if titles.is_empty() {
         return Err("the app reports no window over AT-SPI, so its window can not be told apart".into());
     }
-    let by_title: Vec<&Toplevel> = tops
+    let hits: Vec<&Toplevel> = tops
         .iter()
         .filter(|t| !t.closed && !t.title.trim().is_empty() && titles.iter().any(|x| x == t.title.trim()))
+        .filter(|t| app_id_matches(&t.app_id, names))
         .collect();
-    let hits: Vec<&Toplevel> = if by_title.len() > 1 {
-        by_title
-            .into_iter()
-            .filter(|t| names.iter().any(|n| app_id_matches(&t.app_id, n)))
-            .collect()
-    } else {
-        by_title
-    };
     match hits.as_slice() {
         [one] => Ok(one),
         [] => Err(format!(
-            "no open window shows one of the app's window titles ({}); open app ids: {}",
+            "no open window has both one of the app's window titles ({}) and an app id of {} (open app ids: {})",
             quoted(titles.iter().map(String::as_str)),
+            quoted(names.iter().map(String::as_str)),
             app_ids(tops)
         )),
         many => Err(format!(
-            "{} open windows carry the app's window title ({}); Private mode needs exactly one",
+            "{} open windows of the app carry the same title ({}); Private mode needs exactly one",
             many.len(),
             quoted(many.iter().map(|t| t.title.as_str()))
         )),
@@ -205,31 +227,61 @@ mod tests {
     }
 
     #[test]
-    fn binds_the_window_that_carries_the_targets_own_title() {
+    fn app_ids_match_app_names_by_distinctive_words() {
+        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(app_id_matches("Brave-browser", &n(&["brave"])));
+        assert!(app_id_matches("org.gnome.TextEditor", &n(&["Text Editor"])));
+        assert!(app_id_matches("org.gnome.TextEditor", &n(&["texteditor"])));
+        assert!(app_id_matches(
+            "org.wezfurlong.wezterm",
+            &n(&["wezterm-gui", "wezterm"])
+        ));
+        assert!(app_id_matches("freefall-fixture", &n(&["python3", "freefall-fixture"])));
+        // A name must match whole: a shared word is not enough.
+        assert!(!app_id_matches("freefall-fixture", &n(&["freefall-other", "python3"])));
+        assert!(!app_id_matches("org.wezfurlong.wezterm", &n(&["wezterm-gui"])));
+        // Generic or short words never match on their own.
+        assert!(!app_id_matches("org.gnome.Nautilus", &n(&["gnome-text-editor"])));
+        assert!(!app_id_matches("com.example.App", &n(&["org", "com", "app"])));
+        assert!(!app_id_matches("org.kde.konsole", &n(&["kde"])));
+        assert!(!app_id_matches("Brave-browser", &n(&["firefox", "browser"])));
+        assert!(!app_id_matches("", &n(&["brave"])));
+        assert!(!app_id_matches("Brave-browser", &[]));
+    }
+
+    #[test]
+    fn binds_only_when_title_and_app_id_both_belong_to_the_target() {
         let tops = vec![
             top("a", "org.gnome.TextEditor", "notes.txt"),
             top("b", "Brave-browser", "Chat - Signal"),
             top("c", "org.wezfurlong.wezterm", "zsh"),
         ];
         let t = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        // The app id and the process name need not agree (Brave: "Brave-browser" and "brave").
         let b = pick_toplevel(&tops, &t(&["Chat - Signal"]), &t(&["brave"])).unwrap();
         assert_eq!(b.identifier, "b");
-        assert_eq!(pick_toplevel(&tops, &t(&["notes.txt"]), &[]).unwrap().identifier, "a");
-        // No title of the target's own windows is open: refused, naming the open app ids.
-        let err = pick_toplevel(&tops, &t(&["Signal"]), &t(&["signal"])).unwrap_err();
+        let a = pick_toplevel(&tops, &t(&["notes.txt"]), &t(&["gnome-text-editor", "Text Editor"])).unwrap();
+        assert_eq!(a.identifier, "a");
+        // The target's window is not open, and a decoy carries its title with
+        // another app id: refused.
+        let err = pick_toplevel(&tops, &t(&["Chat - Signal"]), &t(&["signal-desktop", "Signal"])).unwrap_err();
         assert!(err.contains("no open window") && err.contains("Brave-browser"), "{err}");
+        // A matching app id with a title the target does not report: refused.
+        assert!(pick_toplevel(&tops, &t(&["other tab"]), &t(&["brave"])).is_err());
         // The name the user typed never matches a title, nor does part of a title.
-        assert!(pick_toplevel(&tops, &t(&["Chat"]), &t(&["Chat - Signal"])).is_err());
+        assert!(pick_toplevel(&tops, &t(&["Chat"]), &t(&["brave"])).is_err());
         // An app that reports no window over AT-SPI is refused.
-        assert!(pick_toplevel(&tops, &[], &t(&["zsh"])).unwrap_err().contains("AT-SPI"));
+        assert!(
+            pick_toplevel(&tops, &[], &t(&["wezterm"]))
+                .unwrap_err()
+                .contains("AT-SPI")
+        );
         // Blank titles never match.
-        let blank = vec![top("x", "app", "")];
-        assert!(pick_toplevel(&blank, &t(&[""]), &t(&["app"])).is_err());
+        let blank = vec![top("x", "someapp", "")];
+        assert!(pick_toplevel(&blank, &t(&[""]), &t(&["someapp"])).is_err());
     }
 
     #[test]
-    fn the_app_id_chooses_between_windows_with_the_same_title() {
+    fn two_windows_of_the_app_with_the_same_title_are_refused() {
         let mut tops = vec![
             top("a", "org.wezfurlong.wezterm", "zsh"),
             top("b", "com.mitchellh.ghostty", "zsh"),
@@ -237,16 +289,9 @@ mod tests {
         let zsh = vec!["zsh".to_string()];
         let names = vec!["wezterm-gui".to_string(), "wezterm".to_string()];
         assert_eq!(pick_toplevel(&tops, &zsh, &names).unwrap().identifier, "a");
-        // Neither app id matches: refused rather than guessed.
-        assert!(pick_toplevel(&tops, &zsh, &["kitty".to_string()]).is_err());
-        // A prefix or a middle segment of an app id is not a match.
-        assert!(pick_toplevel(&tops, &zsh, &["org".to_string()]).is_err());
-        assert!(pick_toplevel(&tops, &zsh, &["wezfurlong".to_string()]).is_err());
-        // Two windows of the same app with the same title: refused.
         tops[1].app_id = "org.wezfurlong.wezterm".into();
         let err = pick_toplevel(&tops, &zsh, &names).unwrap_err();
         assert!(err.contains("2 open windows") && err.contains("exactly one"), "{err}");
-        // A closed window no longer counts.
         tops[1].closed = true;
         assert_eq!(pick_toplevel(&tops, &zsh, &names).unwrap().identifier, "a");
     }

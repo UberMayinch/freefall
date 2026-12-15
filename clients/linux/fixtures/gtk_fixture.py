@@ -1,6 +1,6 @@
 """GTK 3 fixture app for the Linux end-to-end test (Xvfb, at-spi2-core).
 
-    python3 gtk_fixture.py STATUS_FILE [--name NAME] [--color HEX] [--at X Y]
+    python3 gtk_fixture.py STATUS_FILE [--name NAME] [--color HEX] [--at X Y] [--fullscreen]
 
 One window filled with one colour, holding a "Name" entry, a password entry
 prefilled with a secret, a "Press me" button and a counter label. Every
@@ -25,6 +25,8 @@ def main():
     p.add_argument("--name", default="freefall-fixture")
     p.add_argument("--color", default="#2050c0")
     p.add_argument("--at", nargs=2, type=int, default=[100, 100])
+    # Cover the whole output (Wayland ignores --at): a window over the target.
+    p.add_argument("--fullscreen", action="store_true")
     a = p.parse_args()
 
     # Before GTK starts: WM_CLASS and the AT-SPI application name come from it.
@@ -82,6 +84,8 @@ def main():
     for w in (name, password, button, counter):
         box.pack_start(w, False, False, 0)
     win.connect("destroy", Gtk.main_quit)
+    if a.fullscreen:
+        win.fullscreen()
     win.show_all()
     save()
     print("READY", flush=True)

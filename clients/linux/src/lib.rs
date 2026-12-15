@@ -242,7 +242,12 @@ mod linux {
                             if let Some(c) = candidates.iter().find(|c| c.binding == t) {
                                 names.extend(c.names.iter().cloned());
                             }
-                            ext_wl::ExtCapture::private(wl, &titles, &names, t)?
+                            ext_wl::ExtCapture::private(wl, &titles, &names, t).map_err(|err| {
+                                format!(
+                                    "Private mode: {err}. To pick the window in the screen-sharing \
+                                     dialog instead, run with FREEFALL_WAYLAND_CAPTURE=portal"
+                                )
+                            })?
                         }
                         _ => ext_wl::ExtCapture::full_screen(wl)?,
                     };
